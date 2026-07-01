@@ -1,20 +1,3 @@
-"""
-REAL-TIME DROWSINESS DETECTION — Uji Coba Langsung
-====================================================
-Menggunakan webcam untuk mendeteksi tingkat kantuk secara real-time.
-
-Cara kerja:
-1. Buka webcam, deteksi wajah dengan MediaPipe
-2. Crop region mata & mulut dari wajah
-3. Ekstrak fitur dengan MobileNetV2 (sama seperti training)
-4. Prediksi 5-level skala kantuk dengan model FDNN atau LSTM
-5. Tampilkan hasil di layar
-
-Usage:
-  python predict_realtime.py              # default: FDNN
-  python predict_realtime.py --model lstm # gunakan LSTM
-  python predict_realtime.py --model both # bandingkan keduanya
-"""
 
 import os
 import sys
@@ -95,9 +78,6 @@ class FaceDetector:
         self.face_cascade = cv2.CascadeClassifier(
             os.path.join(cascade_path, "haarcascade_frontalface_default.xml")
         )
-        self.eye_cascade = cv2.CascadeClassifier(
-            os.path.join(cascade_path, "haarcascade_eye_tree_eyeglasses.xml")
-        )
         self.smile_cascade = cv2.CascadeClassifier(
             os.path.join(cascade_path, "haarcascade_smile.xml")
         )
@@ -122,43 +102,13 @@ class FaceDetector:
         # Ambil wajah terbesar
         (fx, fy, fw, fh) = max(faces, key=lambda r: r[2] * r[3])
 
-        # ─── Region mata: 1/4 atas sampai 1/2 wajah ───
-        eye_region_y1 = fy + int(fh * 0.15)
-        eye_region_y2 = fy + int(fh * 0.50)
-        eye_region_x1 = fx + int(fw * 0.05)
-        eye_region_x2 = fx + int(fw * 0.95)
-        eye_roi_gray = gray[eye_region_y1:eye_region_y2, eye_region_x1:eye_region_x2]
-        eye_roi_color = frame[eye_region_y1:eye_region_y2, eye_region_x1:eye_region_x2]
-
-        # Deteksi mata dalam region atas wajah
-        eyes = self.eye_cascade.detectMultiScale(
-            eye_roi_gray, scaleFactor=1.05, minNeighbors=3, minSize=(20, 15)
-        )
-
-        if len(eyes) >= 1:
-            # Gabungkan bounding box semua mata yang terdeteksi
-            eyes = sorted(eyes, key=lambda e: e[2] * e[3], reverse=True)
-            # Ambil maks 2 mata terbesar
-            eyes = eyes[:2]
-            ex_all = []
-            ey_all = []
-            for (ex, ey, ew, eh) in eyes:
-                ex_all.extend([ex, ex + ew])
-                ey_all.extend([ey, ey + eh])
-            margin_x = int((max(ex_all) - min(ex_all)) * 0.25)
-            margin_y = int((max(ey_all) - min(ey_all)) * 0.3)
-            ecx1 = max(0, eye_region_x1 + min(ex_all) - margin_x)
-            ecy1 = max(0, eye_region_y1 + min(ey_all) - margin_y)
-            ecx2 = min(w, eye_region_x1 + max(ex_all) + margin_x)
-            ecy2 = min(h, eye_region_y1 + max(ey_all) + margin_y)
-            eye_crop = frame[ecy1:ecy2, ecx1:ecx2]
-        else:
-            # Fallback: gunakan proporsi wajah
-            ecx1 = fx + int(fw * 0.1)
-            ecy1 = fy + int(fh * 0.2)
-            ecx2 = fx + int(fw * 0.9)
-            ecy2 = fy + int(fh * 0.45)
-            eye_crop = frame[ecy1:ecy2, ecx1:ecx2]
+        # ─── Region mata: proporsional (konsisten utk mata terbuka & tertutup) ───
+        # Eye cascade gagal saat mata tertutup → pakai proporsi wajah selalu
+        ecx1 = max(0, fx + int(fw * 0.05))
+        ecy1 = max(0, fy + int(fh * 0.12))
+        ecx2 = min(w, fx + int(fw * 0.95))
+        ecy2 = min(h, fy + int(fh * 0.48))
+        eye_crop = frame[ecy1:ecy2, ecx1:ecx2]
 
         # ─── Region mulut: 1/2 bawah wajah ───
         mouth_region_y1 = fy + int(fh * 0.55)
@@ -167,8 +117,6 @@ class FaceDetector:
         mouth_region_x2 = fx + int(fw * 0.85)
         mouth_roi_gray = gray[mouth_region_y1:mouth_region_y2,
                               mouth_region_x1:mouth_region_x2]
-        mouth_roi_color = frame[mouth_region_y1:mouth_region_y2,
-                                mouth_region_x1:mouth_region_x2]
 
         # Deteksi senyum/mulut
         smiles = self.smile_cascade.detectMultiScale(
@@ -244,23 +192,36 @@ def predict_lstm(model, eye_feat, mouth_feat):
     return pred, probs
 
 
-def draw_ui(frame, level, probs, face_bbox, fps, model_name, history):
+def draw_ui(frame, level, probs, face_bbox, fps, model_name, history, cam_idx=0, cam_count=1):
     """Gambar tampilan UI di frame."""
     h, w = frame.shape[:2]
 
     # ─── Overlay semi-transparan ───
     overlay = frame.copy()
-    cv2.rectangle(overlay, (0, 0), (w, 120), (30, 30, 30), -1)
+    cv2.rectangle(overlay, (0, 0), (w, 100), (30, 30, 30), -1)
     cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, frame)
 
     # ─── Level saat ini (besar) ───
     color = LEVEL_COLORS.get(level, (255, 255, 255))
     label = LEVEL_NAMES.get(level, "UNKNOWN")
-    cv2.putText(frame, f"LEVEL {level}: {label}", (20, 50),
-                cv2.FONT_HERSHEY_DUPLEX, 1.0, color, 2)
-    cv2.putText(frame, f"Model: {model_name.upper()} | FPS: {fps:.1f}", (20, 85),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1)
-
+    cv2.putText(frame, f"LEVEL {level}: {label}", (20, 35),
+                cv2.FONT_HERSHEY_DUPLEX, 0.85, color, 2)
+    cv2.putText(frame, f"Model: {model_name.upper()} | FPS: {fps:.1f} | Kamera [{cam_idx+1}/{cam_count}] (C=ganti)", (20, 65),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+    cv2.putText(frame, "Q=Keluar | R=Reset | C=Ganti Kamera", (20, 88),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.4, (150, 150, 150), 1)
+    # ─── Tombol kamera visual (kanan atas) ───
+    if cam_count > 1:
+        btn_x = w - 170
+        btn_y = 20
+        btn_w = 150
+        btn_h = 50
+        cv2.rectangle(frame, (btn_x, btn_y), (btn_x + btn_w, btn_y + btn_h), (50, 50, 50), -1)
+        cv2.rectangle(frame, (btn_x, btn_y), (btn_x + btn_w, btn_y + btn_h), (0, 255, 255), 2)
+        cv2.putText(frame, "📷 GANTI KAMERA", (btn_x + 5, btn_y + 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1)
+        cv2.putText(frame, f"[{cam_idx+1}/{cam_count}]  Tekan C", (btn_x + 5, btn_y + 42),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
     # ─── Probability bars ───
     bar_x = 20
     bar_y = h - 150
@@ -315,19 +276,74 @@ def draw_ui(frame, level, probs, face_bbox, fps, model_name, history):
     return frame
 
 
+def list_cameras():
+    """Cari semua kamera yang tersedia (dengan DSHOW utk Windows)."""
+    cameras = []
+    for i in range(10):
+        # CAP_DSHOW = backend DirectShow (lebih cepat & stabil di Windows)
+        cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)
+        if cap.isOpened():
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            cameras.append((i, w, h))
+            cap.release()
+        else:
+            cap.release()
+    return cameras
+
+
+def open_camera(idx):
+    """Buka kamera dengan CAP_DSHOW (hindari hang)."""
+    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+    if not cap.isOpened():
+        cap.release()
+        return None
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    return cap
+
+
 def main():
     parser = argparse.ArgumentParser(description="Real-time Drowsiness Detection")
-    parser.add_argument("--model", type=str, default="fdnn",
+    parser.add_argument("--model", type=str, default="both",
                         choices=["fdnn", "lstm", "both"],
                         help="Model untuk inferensi (default: fdnn)")
-    parser.add_argument("--camera", type=int, default=0,
-                        help="Index kamera (default: 0)")
+    parser.add_argument("--camera", type=int, default=-1,
+                        help="Index kamera (-1 = pilih interaktif, 0/1/2...)")
+    parser.add_argument("--list-cameras", action="store_true",
+                        help="Tampilkan daftar kamera lalu keluar")
+    parser.add_argument("--width", type=int, default=960,
+                        help="Lebar window awal (default: 960)")
+    parser.add_argument("--height", type=int, default=720,
+                        help="Tinggi window awal (default: 720)")
     args = parser.parse_args()
 
     print("=" * 55)
     print("  REAL-TIME DETEKSI KANTUK 5-LEVEL")
     print(f"  Model: {args.model.upper()}  |  Device: {DEVICE}")
     print("=" * 55)
+
+    # ─── Cari kamera ───
+    cameras = list_cameras()
+    if not cameras:
+        print("\n  ❌ Tidak ada kamera terdeteksi!")
+        return
+
+    if args.list_cameras:
+        print(f"\n  📷 {len(cameras)} kamera terdeteksi:")
+        for idx, w, h in cameras:
+            print(f"     Index {idx}: {w}×{h}")
+        return
+
+    # Auto-pilih kamera pertama (atau sesuai --camera)
+    camera_idx = cameras[0][0] if args.camera < 0 else args.camera
+    if camera_idx not in [c[0] for c in cameras]:
+        camera_idx = cameras[0][0]
+
+    _, cam_w, cam_h = next(c for c in cameras if c[0] == camera_idx)
+    print(f"\n  📷 {len(cameras)} kamera tersedia | Auto-pilih index {camera_idx} ({cam_w}×{cam_h})")
+    if len(cameras) > 1:
+        print("  Tekan 'C' di window untuk ganti kamera")
     print("\n  Memuat model & detector...")
 
     # Load feature extractor (shared)
@@ -355,21 +371,16 @@ def main():
     print("  ✓ OpenCV Haar Cascade ready")
 
     # Webcam
-    print(f"  Membuka kamera index {args.camera}...")
-    cap = cv2.VideoCapture(args.camera)
-    if not cap.isOpened():
-        print(f"  ❌ Gagal membuka webcam index {args.camera}!")
-        print(f"  💡 Coba: python predict_realtime.py --camera 1")
-        # Coba list kamera yang tersedia
-        for i in range(3):
-            test_cap = cv2.VideoCapture(i)
-            if test_cap.isOpened():
-                print(f"     Kamera index {i} tersedia")
-                test_cap.release()
+    print(f"  Membuka kamera index {camera_idx}...")
+    cap = open_camera(camera_idx)
+    if cap is None:
+        print(f"  ❌ Gagal membuka webcam index {camera_idx}!")
         return
 
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    # ─── Buat window resizable ───
+    window_name = "Drowsiness Detection - 5 Level"
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+    cv2.resizeWindow(window_name, args.width, args.height)
     print("  ✓ Webcam ready")
     print("\n  Kontrol: Q = Quit | R = Reset history")
     print("=" * 55 + "\n")
@@ -429,18 +440,55 @@ def main():
         avg_fps = np.mean(fps_history)
         prev_time = curr_time
 
-        # ─── Draw UI ───
-        frame = draw_ui(frame, level, probs, face_bbox, avg_fps,
-                        model_name, pred_history)
+    # ─── Draw UI ───
+        display_frame = frame.copy()
+
+        # Dapatkan ukuran window saat ini (untuk UI adaptif)
+        win_rect = cv2.getWindowImageRect(window_name)
+        scaled_bbox = face_bbox  # default: original
+        if win_rect:
+            win_w, win_h = win_rect[2], win_rect[3]
+            # Scale frame ke ukuran window
+            scale = min(win_w / frame.shape[1], win_h / frame.shape[0])
+            new_w = int(frame.shape[1] * scale)
+            new_h = int(frame.shape[0] * scale)
+            display_frame = cv2.resize(frame, (new_w, new_h))
+            # Padding jika aspect ratio berbeda
+            if new_w != win_w or new_h != win_h:
+                padded = np.zeros((win_h, win_w, 3), dtype=np.uint8)
+                pad_x = (win_w - new_w) // 2
+                pad_y = (win_h - new_h) // 2
+                padded[pad_y:pad_y+new_h, pad_x:pad_x+new_w] = display_frame
+                display_frame = padded
+            # Scale face_bbox agar sesuai dengan display_frame
+            if face_bbox:
+                scaled_bbox = (
+                    int(face_bbox[0] * scale) + (win_w - new_w) // 2,
+                    int(face_bbox[1] * scale) + (win_h - new_h) // 2,
+                    int(face_bbox[2] * scale) + (win_w - new_w) // 2,
+                    int(face_bbox[3] * scale) + (win_h - new_h) // 2,
+                )
+
+        display_frame = draw_ui(display_frame, level, probs, scaled_bbox, avg_fps,
+                                model_name, pred_history, camera_idx, len(cameras))
 
         # ─── Alarm suara (level 4 & 5) ───
         if level >= 4:
-            cv2.putText(frame, "PERINGATAN! MENGANTUK BERAT!",
-                        (frame.shape[1] // 2 - 250, frame.shape[0] - 30),
+            cv2.putText(display_frame, "PERINGATAN! MENGANTUK BERAT!",
+                        (display_frame.shape[1] // 2 - 250, display_frame.shape[0] - 30),
                         cv2.FONT_HERSHEY_DUPLEX, 0.9, (0, 0, 255), 2)
+            # Beep sound (Windows)
+            try:
+                import winsound
+                if level >= 5:
+                    winsound.Beep(1000, 300)  # Freq 1000Hz, 300ms
+                else:
+                    winsound.Beep(800, 200)
+            except ImportError:
+                pass  # Non-Windows OS
 
         # Tampilkan
-        cv2.imshow("Drowsiness Detection - 5 Level", frame)
+        cv2.imshow(window_name, display_frame)
 
         key = cv2.waitKey(1) & 0xFF
         if key == ord("q"):
@@ -448,6 +496,34 @@ def main():
         elif key == ord("r"):
             pred_history.clear()
             print("  🔄 History di-reset")
+        elif key == ord("c") and len(cameras) > 1:
+            # Ganti kamera dengan visual feedback
+            cap.release()
+            current_pos = [c[0] for c in cameras].index(camera_idx)
+            next_pos = (current_pos + 1) % len(cameras)
+            camera_idx = cameras[next_pos][0]
+            _, cam_w, cam_h = cameras[next_pos]
+
+            # Tampilkan "switching..." di layar selama transisi
+            switch_frame = display_frame.copy()
+            cv2.putText(switch_frame, f"Switching ke kamera [{camera_idx}]...",
+                        (switch_frame.shape[1]//2 - 200, switch_frame.shape[0]//2),
+                        cv2.FONT_HERSHEY_DUPLEX, 0.8, (0, 255, 255), 2)
+            cv2.imshow(window_name, switch_frame)
+            cv2.waitKey(1)
+
+            new_cap = open_camera(camera_idx)
+            if new_cap is not None:
+                cap = new_cap
+                print(f"  📷 Ganti ke kamera [{camera_idx}] {cam_w}x{cam_h}")
+                pred_history.clear()
+            else:
+                print(f"  ⚠ Gagal buka kamera [{camera_idx}], kembali ke sebelumnya")
+                camera_idx = cameras[current_pos][0]
+                cap = open_camera(camera_idx)
+                if cap is None:
+                    print("  ❌ Semua kamera gagal dibuka!")
+                    break
 
     # Cleanup
     cap.release()
@@ -459,6 +535,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print("\n\n  ⏹ Program dihentikan (Ctrl+C)")
     except Exception as e:
         print(f"\n  ❌ ERROR: {e}")
         import traceback
