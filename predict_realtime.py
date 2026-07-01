@@ -355,9 +355,17 @@ def main():
     print("  ✓ OpenCV Haar Cascade ready")
 
     # Webcam
+    print(f"  Membuka kamera index {args.camera}...")
     cap = cv2.VideoCapture(args.camera)
     if not cap.isOpened():
-        print("  ❌ Gagal membuka webcam!")
+        print(f"  ❌ Gagal membuka webcam index {args.camera}!")
+        print(f"  💡 Coba: python predict_realtime.py --camera 1")
+        # Coba list kamera yang tersedia
+        for i in range(3):
+            test_cap = cv2.VideoCapture(i)
+            if test_cap.isOpened():
+                print(f"     Kamera index {i} tersedia")
+                test_cap.release()
         return
 
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -449,4 +457,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        print(f"\n  ❌ ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        print("\n  💡 Pastikan:")
+        print("    1. Virtual environment aktif: .\\.venv\\Scripts\\Activate.ps1")
+        print("    2. Model sudah dilatih: python main.py")
+        print("    3. Webcam tersedia dan tidak digunakan aplikasi lain")
